@@ -1,6 +1,24 @@
 name = "webdav-cf"
 main = "build/index.js"
-compatibility_date = "2026-11-24"
+compatibility_date = "2026-11-25"
 
 [build]
-command = "cargo install -q \"worker-build@^0.9\" && worker-build --release"
+command = "worker-build --release"
+
+[[r2_buckets]]
+binding = "WEBDAV_BUCKET"
+bucket_name = "keepass-webdav"
+
+[vars]
+MAX_FILE_SIZE_BYTES = "52428800"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
