@@ -1,0 +1,3 @@
+[submodule "cloudflare-agents-plugin"]
+	path = .agents/plugins/cloudflare
+	url = git@github.com:cloudflare/skills.git
