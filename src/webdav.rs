@@ -87,12 +87,26 @@ pub async fn handle_webdav_request(
         "PROPPATCH" => handle_proppatch(storage, &dav_path, &req.body).await,
         "MKCOL" => handle_mkcol(storage, &dav_path, &req.body).await,
         "MOVE" => {
-            handle_move_or_copy(storage, &dav_path, &req.headers, &req.scheme, &req.host, true)
-                .await
+            handle_move_or_copy(
+                storage,
+                &dav_path,
+                &req.headers,
+                &req.scheme,
+                &req.host,
+                true,
+            )
+            .await
         }
         "COPY" => {
-            handle_move_or_copy(storage, &dav_path, &req.headers, &req.scheme, &req.host, false)
-                .await
+            handle_move_or_copy(
+                storage,
+                &dav_path,
+                &req.headers,
+                &req.scheme,
+                &req.host,
+                false,
+            )
+            .await
         }
         _ => WebDavResponse::text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")
             .with_header("Allow", ALLOWED_METHODS),
@@ -564,10 +578,7 @@ async fn handle_proppatch(storage: &dyn Storage, path: &DavPath, body: &[u8]) ->
         }
     } else if matches!(exists_as_collection(storage, path).await, Ok(true)) {
         let Some(dir_key) = path.r2_dir_key() else {
-            return WebDavResponse::text(
-                StatusCode::FORBIDDEN,
-                "Cannot PROPPATCH root collection",
-            );
+            return WebDavResponse::text(StatusCode::FORBIDDEN, "Cannot PROPPATCH root collection");
         };
         (dir_key, true)
     } else {
@@ -597,13 +608,7 @@ async fn handle_proppatch(storage: &dyn Storage, path: &DavPath, body: &[u8]) ->
 
     let data = obj.body.unwrap_or_default();
     if storage
-        .put(
-            &target_key,
-            data,
-            obj.meta.content_type,
-            None,
-            Some(props),
-        )
+        .put(&target_key, data, obj.meta.content_type, None, Some(props))
         .await
         .is_err()
     {
@@ -744,7 +749,10 @@ async fn handle_move_or_copy(
     };
 
     if src_file_key == dest_file_key {
-        return WebDavResponse::text(StatusCode::FORBIDDEN, "Source and destination are identical");
+        return WebDavResponse::text(
+            StatusCode::FORBIDDEN,
+            "Source and destination are identical",
+        );
     }
     if src_is_coll && dest_dir_key.starts_with(&src_dir_key) {
         return WebDavResponse::text(
@@ -991,7 +999,9 @@ mod tests {
             assert_eq!(r_inm.status, StatusCode::NOT_MODIFIED);
 
             let mut put_bad = req("PUT", "/db.kdbx");
-            put_bad.headers.insert("if-match", "\"wrong\"".parse().unwrap());
+            put_bad
+                .headers
+                .insert("if-match", "\"wrong\"".parse().unwrap());
             put_bad.body = b"v2".to_vec();
             let r_bad = handle_webdav_request(&store, put_bad, &cfg).await;
             assert_eq!(r_bad.status, StatusCode::PRECONDITION_FAILED);
@@ -1064,7 +1074,9 @@ mod tests {
 
             // COPY collection with Depth: infinity
             let mut cp_inf = req("COPY", "/src/");
-            cp_inf.headers.insert("destination", "/dest/".parse().unwrap());
+            cp_inf
+                .headers
+                .insert("destination", "/dest/".parse().unwrap());
             assert_eq!(
                 handle_webdav_request(&store, cp_inf, &cfg).await.status,
                 StatusCode::CREATED
@@ -1075,7 +1087,9 @@ mod tests {
 
             // COPY collection with Depth: 0 (shallow)
             let mut cp_zero = req("COPY", "/src/");
-            cp_zero.headers.insert("destination", "/shallow/".parse().unwrap());
+            cp_zero
+                .headers
+                .insert("destination", "/shallow/".parse().unwrap());
             cp_zero.headers.insert("depth", "0".parse().unwrap());
             assert_eq!(
                 handle_webdav_request(&store, cp_zero, &cfg).await.status,
@@ -1090,7 +1104,9 @@ mod tests {
 
             // COPY into itself -> 403
             let mut cp_self = req("COPY", "/src/");
-            cp_self.headers.insert("destination", "/src/sub/".parse().unwrap());
+            cp_self
+                .headers
+                .insert("destination", "/src/sub/".parse().unwrap());
             assert_eq!(
                 handle_webdav_request(&store, cp_self, &cfg).await.status,
                 StatusCode::FORBIDDEN
@@ -1104,14 +1120,18 @@ mod tests {
                 StatusCode::CREATED
             );
             let mut cp_no_ow = req("COPY", "/plain");
-            cp_no_ow.headers.insert("destination", "/shallow/".parse().unwrap());
+            cp_no_ow
+                .headers
+                .insert("destination", "/shallow/".parse().unwrap());
             cp_no_ow.headers.insert("overwrite", "F".parse().unwrap());
             assert_eq!(
                 handle_webdav_request(&store, cp_no_ow, &cfg).await.status,
                 StatusCode::PRECONDITION_FAILED
             );
             let mut cp_ow = req("COPY", "/plain");
-            cp_ow.headers.insert("destination", "/shallow/".parse().unwrap());
+            cp_ow
+                .headers
+                .insert("destination", "/shallow/".parse().unwrap());
             cp_ow.headers.insert("overwrite", "T".parse().unwrap());
             assert_eq!(
                 handle_webdav_request(&store, cp_ow, &cfg).await.status,
@@ -1126,7 +1146,9 @@ mod tests {
 
             // MOVE collection over existing file -> 204, source removed
             let mut mv_over = req("MOVE", "/dest/");
-            mv_over.headers.insert("destination", "/plain".parse().unwrap());
+            mv_over
+                .headers
+                .insert("destination", "/plain".parse().unwrap());
             mv_over.headers.insert("overwrite", "T".parse().unwrap());
             assert_eq!(
                 handle_webdav_request(&store, mv_over, &cfg).await.status,

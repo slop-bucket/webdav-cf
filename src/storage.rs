@@ -1,6 +1,6 @@
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashMap};
-use async_trait::async_trait;
 
 pub type CustomProps = BTreeMap<(String, String), String>;
 
@@ -38,8 +38,7 @@ pub fn encode_custom_props(props: &CustomProps) -> String {
 }
 
 pub fn decode_custom_props(raw: &str) -> CustomProps {
-    let items: Vec<(String, String, String)> =
-        serde_json::from_str(raw).unwrap_or_default();
+    let items: Vec<(String, String, String)> = serde_json::from_str(raw).unwrap_or_default();
     items
         .into_iter()
         .map(|(ns, name, val)| ((ns, name), val))
@@ -243,13 +242,10 @@ impl Storage for R2Storage {
         delimiter: Option<&str>,
         cursor: Option<&str>,
     ) -> Result<ListResult, StorageError> {
-        let mut builder = self
-            .bucket
-            .list()
-            .include(vec![
-                worker::Include::HttpMetadata,
-                worker::Include::CustomMetadata,
-            ]);
+        let mut builder = self.bucket.list().include(vec![
+            worker::Include::HttpMetadata,
+            worker::Include::CustomMetadata,
+        ]);
         if let Some(p) = prefix {
             builder = builder.prefix(p);
         }

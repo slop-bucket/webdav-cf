@@ -46,9 +46,10 @@ fn check_xml_safety(body: &[u8]) -> Result<&str, XmlError> {
 
 fn parse_xml_doc(text: &str) -> Result<roxmltree::Document<'_>, XmlError> {
     let doc = roxmltree::Document::parse(text).map_err(|_| XmlError::InvalidXml)?;
-    let has_empty_prefixed_ns = doc
-        .descendants()
-        .any(|n| n.namespaces().any(|ns| ns.name().is_some() && ns.uri().is_empty()));
+    let has_empty_prefixed_ns = doc.descendants().any(|n| {
+        n.namespaces()
+            .any(|ns| ns.name().is_some() && ns.uri().is_empty())
+    });
     if has_empty_prefixed_ns {
         return Err(XmlError::InvalidXml);
     }
@@ -109,10 +110,11 @@ pub fn parse_proppatch_body(body: &[u8]) -> Result<Vec<PropPatchOp>, XmlError> {
         }
         match child.tag_name().name() {
             "set" => {
-                for prop_el in child
-                    .children()
-                    .filter(|n| n.is_element() && n.tag_name().namespace() == Some(DAV_NS) && n.tag_name().name() == "prop")
-                {
+                for prop_el in child.children().filter(|n| {
+                    n.is_element()
+                        && n.tag_name().namespace() == Some(DAV_NS)
+                        && n.tag_name().name() == "prop"
+                }) {
                     for p in prop_el.children().filter(|n| n.is_element()) {
                         ops.push(PropPatchOp::Set {
                             prop: PropName {
@@ -125,10 +127,11 @@ pub fn parse_proppatch_body(body: &[u8]) -> Result<Vec<PropPatchOp>, XmlError> {
                 }
             }
             "remove" => {
-                for prop_el in child
-                    .children()
-                    .filter(|n| n.is_element() && n.tag_name().namespace() == Some(DAV_NS) && n.tag_name().name() == "prop")
-                {
+                for prop_el in child.children().filter(|n| {
+                    n.is_element()
+                        && n.tag_name().namespace() == Some(DAV_NS)
+                        && n.tag_name().name() == "prop"
+                }) {
                     for p in prop_el.children().filter(|n| n.is_element()) {
                         ops.push(PropPatchOp::Remove {
                             prop: PropName {
@@ -237,9 +240,7 @@ fn live_prop_value(res: &DavResource, name: &str) -> Option<String> {
             }
         }
         "getcontentlength" if !res.is_collection => Some(res.content_length.to_string()),
-        "getcontenttype" if !res.is_collection => {
-            res.content_type.as_deref().map(xml_escape)
-        }
+        "getcontenttype" if !res.is_collection => res.content_type.as_deref().map(xml_escape),
         "getetag" => res.etag.as_deref().map(xml_escape),
         "getlastmodified" => Some(
             res.last_modified
@@ -430,9 +431,13 @@ mod tests {
         assert_eq!(ops.len(), 5);
         assert!(matches!(&ops[0], PropPatchOp::Remove { prop } if prop.name == "removeset"));
         assert!(matches!(&ops[1], PropPatchOp::Set { value_xml, .. } if value_xml == "x"));
-        assert!(matches!(&ops[2], PropPatchOp::Set { prop, value_xml } if prop.ns.is_empty() && value_xml == "val"));
+        assert!(
+            matches!(&ops[2], PropPatchOp::Set { prop, value_xml } if prop.ns.is_empty() && value_xml == "val")
+        );
         assert!(matches!(&ops[3], PropPatchOp::Set { value_xml, .. } if value_xml == "\u{10000}"));
-        assert!(matches!(&ops[4], PropPatchOp::Set { value_xml, .. } if value_xml == r#"<foo xmlns="http://bar"/>"#));
+        assert!(
+            matches!(&ops[4], PropPatchOp::Set { value_xml, .. } if value_xml == r#"<foo xmlns="http://bar"/>"#)
+        );
     }
 
     #[test]

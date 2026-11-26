@@ -38,14 +38,14 @@ impl AuthConfig {
             .ok_or(AuthConfigError::MissingUsername)?
             .to_string();
 
-        let verifier = if let Some(hash_str) = password_hash.map(str::trim).filter(|s| !s.is_empty())
-        {
-            parse_salted_sha256(hash_str)?
-        } else if let Some(pass) = password.filter(|p| !p.is_empty()) {
-            PasswordVerifier::Plain(pass.to_string())
-        } else {
-            return Err(AuthConfigError::MissingPassword);
-        };
+        let verifier =
+            if let Some(hash_str) = password_hash.map(str::trim).filter(|s| !s.is_empty()) {
+                parse_salted_sha256(hash_str)?
+            } else if let Some(pass) = password.filter(|p| !p.is_empty()) {
+                PasswordVerifier::Plain(pass.to_string())
+            } else {
+                return Err(AuthConfigError::MissingPassword);
+            };
 
         Ok(Self { username, verifier })
     }

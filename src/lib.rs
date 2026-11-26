@@ -24,11 +24,7 @@ struct AuditLog<'a> {
 }
 
 #[event(fetch)]
-async fn fetch(
-    req: HttpRequest,
-    env: Env,
-    _ctx: Context,
-) -> Result<http::Response<worker::Body>> {
+async fn fetch(req: HttpRequest, env: Env, _ctx: Context) -> Result<http::Response<worker::Body>> {
     let method = req.method().as_str().to_string();
     let uri = req.uri().clone();
     let path = uri.path().to_string();
@@ -51,7 +47,12 @@ async fn fetch(
             headers: vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
             body: b"HTTPS required".to_vec(),
         });
-        log_audit(&method, &path, StatusCode::FORBIDDEN.as_u16(), "tls_rejected");
+        log_audit(
+            &method,
+            &path,
+            StatusCode::FORBIDDEN.as_u16(),
+            "tls_rejected",
+        );
         return Ok(resp);
     }
 
@@ -74,7 +75,10 @@ async fn fetch(
     };
 
     // 3. Verify HTTP Basic Auth on ALL methods (including OPTIONS).
-    let auth_header = req.headers().get("authorization").and_then(|v| v.to_str().ok());
+    let auth_header = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok());
     if !verify_basic_auth(auth_header, &auth_cfg) {
         let resp = build_http_response(WebDavResponse {
             status: StatusCode::UNAUTHORIZED,
@@ -145,11 +149,7 @@ async fn fetch(
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn dispatch_with_r2(
-    env: &Env,
-    req: WebDavRequest,
-    config: WebDavConfig,
-) -> WebDavResponse {
+async fn dispatch_with_r2(env: &Env, req: WebDavRequest, config: WebDavConfig) -> WebDavResponse {
     let bucket = match env.bucket("WEBDAV_BUCKET") {
         Ok(b) => b,
         Err(_) => {
@@ -242,9 +242,10 @@ fn build_http_response(dav: WebDavResponse) -> http::Response<worker::Body> {
     let body = if dav.body.is_empty() {
         worker::Body::empty()
     } else {
-        let stream = futures_util::stream::once(async move {
-            Ok::<Vec<u8>, std::convert::Infallible>(dav.body)
-        });
+        let stream =
+            futures_util::stream::once(
+                async move { Ok::<Vec<u8>, std::convert::Infallible>(dav.body) },
+            );
         worker::Body::from_stream(stream).unwrap_or_else(|_| worker::Body::empty())
     };
 

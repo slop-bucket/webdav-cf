@@ -180,7 +180,9 @@ pub fn parse_destination_header(
         return parse_dav_path(trimmed).map_err(DestinationError::InvalidPath);
     }
 
-    let uri: http::Uri = trimmed.parse().map_err(|_| DestinationError::MalformedUrl)?;
+    let uri: http::Uri = trimmed
+        .parse()
+        .map_err(|_| DestinationError::MalformedUrl)?;
     let scheme = uri.scheme_str().ok_or(DestinationError::MalformedUrl)?;
     let authority = uri.authority().ok_or(DestinationError::MalformedUrl)?;
 
@@ -207,7 +209,10 @@ mod tests {
         let file = parse_dav_path("/vaults/My%20Database.kdbx").unwrap();
         assert!(!file.is_root());
         assert!(!file.is_dir_hint());
-        assert_eq!(file.r2_file_key().as_deref(), Some("vaults/My Database.kdbx"));
+        assert_eq!(
+            file.r2_file_key().as_deref(),
+            Some("vaults/My Database.kdbx")
+        );
         assert_eq!(file.href(false), "/vaults/My%20Database.kdbx");
         assert_eq!(
             file.parent().unwrap().r2_dir_key().as_deref(),
@@ -237,10 +242,7 @@ mod tests {
             parse_dav_path("/vaults/%00db.kdbx"),
             Err(PathError::ForbiddenCharacter)
         );
-        assert_eq!(
-            parse_dav_path("/%FF"),
-            Err(PathError::InvalidEncoding)
-        );
+        assert_eq!(parse_dav_path("/%FF"), Err(PathError::InvalidEncoding));
         assert_eq!(
             parse_dav_path("/frag/#ment"),
             Err(PathError::ForbiddenCharacter)
