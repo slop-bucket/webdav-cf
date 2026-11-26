@@ -726,6 +726,11 @@ mod tests {
 
             let r_trav = handle_webdav_request(&store, req("GET", "/../secret"), &cfg).await;
             assert_eq!(r_trav.status, StatusCode::BAD_REQUEST);
+
+            let mut mkcol_body = req("MKCOL", "/mkcolbody");
+            mkcol_body.body = b"afafafaf".to_vec();
+            let r_mkcol = handle_webdav_request(&store, mkcol_body, &cfg).await;
+            assert_eq!(r_mkcol.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         });
     }
 }

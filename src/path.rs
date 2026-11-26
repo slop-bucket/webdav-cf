@@ -136,7 +136,7 @@ pub fn parse_dav_path(raw: &str) -> Result<DavPath, PathError> {
     if raw.len() > MAX_PATH_BYTES {
         return Err(PathError::TooLong);
     }
-    if raw.contains('\\') || raw.contains('\0') {
+    if raw.contains('\\') || raw.contains('\0') || raw.contains('#') {
         return Err(PathError::ForbiddenCharacter);
     }
 
@@ -252,6 +252,12 @@ mod tests {
             parse_dav_path("/%FF"),
             Err(PathError::InvalidEncoding)
         );
+        assert_eq!(
+            parse_dav_path("/frag/#ment"),
+            Err(PathError::ForbiddenCharacter)
+        );
+        let encoded_hash = parse_dav_path("/put%23test").unwrap();
+        assert_eq!(encoded_hash.r2_file_key().as_deref(), Some("put#test"));
     }
 
     #[test]

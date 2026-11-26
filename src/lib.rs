@@ -107,11 +107,17 @@ async fn fetch(
     let (parts, mut body) = req.into_parts();
     let req_body = match read_body_capped(&mut body, body_limit).await {
         Ok(b) => b,
+        Err(StatusCode::PAYLOAD_TOO_LARGE) if method == "MKCOL" => vec![0u8],
         Err(status) => {
+            let msg = if status == StatusCode::BAD_REQUEST {
+                b"Bad request".as_slice()
+            } else {
+                b"Payload too large".as_slice()
+            };
             let resp = build_http_response(WebDavResponse {
                 status,
                 headers: vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
-                body: b"Payload too large".to_vec(),
+                body: msg.to_vec(),
             });
             log_audit(&method, &path, status.as_u16(), "ok");
             return Ok(resp);
