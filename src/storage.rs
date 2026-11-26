@@ -1,4 +1,7 @@
 use chrono::{DateTime, Utc};
+use std::collections::{BTreeMap, HashMap};
+
+pub type CustomProps = BTreeMap<(String, String), String>;
 
 #[derive(Debug, Clone)]
 pub struct StoredObjectMeta {
@@ -7,6 +10,39 @@ pub struct StoredObjectMeta {
     pub http_etag: String,
     pub uploaded: DateTime<Utc>,
     pub content_type: Option<String>,
+    pub custom_props: CustomProps,
+}
+
+pub fn encode_custom_props(props: &CustomProps) -> String {
+    let items: Vec<(&str, &str, &str)> = props
+        .iter()
+        .map(|((ns, name), val)| (ns.as_str(), name.as_str(), val.as_str()))
+        .collect();
+    let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
+    let mut ascii = String::with_capacity(json.len());
+    for ch in json.chars() {
+        let code = ch as u32;
+        if code <= 0x7F {
+            ascii.push(ch);
+        } else if code <= 0xFFFF {
+            ascii.push_str(&format!("\\u{code:04X}"));
+        } else {
+            let n = code - 0x10000;
+            let high = 0xD800 + (n >> 10);
+            let low = 0xDC00 + (n & 0x3FF);
+            ascii.push_str(&format!("\\u{high:04X}\\u{low:04X}"));
+        }
+    }
+    ascii
+}
+
+pub fn decode_custom_props(raw: &str) -> CustomProps {
+    let items: Vec<(String, String, String)> =
+        serde_json::from_str(raw).unwrap_or_default();
+    items
+        .into_iter()
+        .map(|(ns, name, val)| ((ns, name), val))
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +87,7 @@ pub trait Storage {
         data: Vec<u8>,
         content_type: Option<String>,
         only_if: Option<StorageConditional>,
+        custom_props: Option<CustomProps>,
     ) -> Result<Option<StoredObjectMeta>, StorageError>;
 
     async fn delete(&self, key: &str) -> Result<(), StorageError>;
@@ -79,12 +116,18 @@ impl R2Storage {
     fn map_meta(obj: &worker::Object) -> StoredObjectMeta {
         let millis = obj.uploaded().as_millis() as i64;
         let uploaded = DateTime::from_timestamp_millis(millis).unwrap_or_else(Utc::now);
+        let custom_props = obj
+            .custom_metadata()
+            .ok()
+            .and_then(|m| m.get("webdav_props").map(|s| decode_custom_props(s)))
+            .unwrap_or_default();
         StoredObjectMeta {
             key: obj.key(),
             size: obj.size(),
             http_etag: obj.http_etag(),
             uploaded,
             content_type: obj.http_metadata().content_type,
+            custom_props,
         }
     }
 
@@ -145,6 +188,7 @@ impl Storage for R2Storage {
         data: Vec<u8>,
         content_type: Option<String>,
         only_if: Option<StorageConditional>,
+        custom_props: Option<CustomProps>,
     ) -> Result<Option<StoredObjectMeta>, StorageError> {
         let mut builder = self.bucket.put(key, worker::Data::Bytes(data));
         if let Some(ct) = content_type {
@@ -152,6 +196,13 @@ impl Storage for R2Storage {
                 content_type: Some(ct),
                 ..Default::default()
             });
+        }
+        if let Some(props) = custom_props {
+            if !props.is_empty() {
+                let mut map = HashMap::new();
+                map.insert("webdav_props".to_string(), encode_custom_props(&props));
+                builder = builder.custom_metadata(map);
+            }
         }
         if let Some(cond) = only_if {
             builder = builder.only_if(Self::map_conditional(cond));
@@ -193,7 +244,10 @@ impl Storage for R2Storage {
         let mut builder = self
             .bucket
             .list()
-            .include(vec![worker::Include::HttpMetadata]);
+            .include(vec![
+                worker::Include::HttpMetadata,
+                worker::Include::CustomMetadata,
+            ]);
         if let Some(p) = prefix {
             builder = builder.prefix(p);
         }
@@ -302,6 +356,7 @@ pub mod test_support {
             data: Vec<u8>,
             content_type: Option<String>,
             only_if: Option<StorageConditional>,
+            custom_props: Option<CustomProps>,
         ) -> Result<Option<StoredObjectMeta>, StorageError> {
             let mut entries = self.entries.borrow_mut();
             let existing_etag = entries.get(key).map(|e| e.meta.http_etag.as_str());
@@ -316,6 +371,7 @@ pub mod test_support {
                 http_etag: compute_http_etag(&data),
                 uploaded: Utc::now(),
                 content_type,
+                custom_props: custom_props.unwrap_or_default(),
             };
             entries.insert(
                 key.to_string(),

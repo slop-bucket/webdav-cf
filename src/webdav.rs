@@ -3,10 +3,14 @@ use http::{HeaderMap, StatusCode};
 
 use crate::path::{parse_dav_path, parse_destination_header, DavPath, DestinationError};
 use crate::storage::{Storage, StorageConditional, StorageError, StoredObjectMeta};
-use crate::xml::{parse_propfind_body, render_multistatus, DavResource, PropfindMode, XmlError};
+use crate::xml::{
+    parse_propfind_body, parse_proppatch_body, render_multistatus, render_proppatch_multistatus,
+    DavResource, PropPatchOp, PropfindMode, XmlError,
+};
 
 const DIR_CONTENT_TYPE: &str = "httpd/unix-directory";
-const ALLOWED_METHODS: &str = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, MKCOL, MOVE, COPY";
+const ALLOWED_METHODS: &str =
+    "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY";
 
 #[derive(Debug, Clone)]
 pub struct WebDavConfig {
@@ -80,6 +84,7 @@ pub async fn handle_webdav_request(
         "PUT" => handle_put(storage, &dav_path, &req.headers, req.body, config).await,
         "DELETE" => handle_delete(storage, &dav_path).await,
         "PROPFIND" => handle_propfind(storage, &dav_path, &req.headers, &req.body).await,
+        "PROPPATCH" => handle_proppatch(storage, &dav_path, &req.body).await,
         "MKCOL" => handle_mkcol(storage, &dav_path, &req.body).await,
         "MOVE" => {
             handle_move_or_copy(storage, &dav_path, &req.headers, &req.scheme, &req.host, true)
@@ -271,7 +276,10 @@ async fn handle_put(
         .unwrap_or("application/octet-stream")
         .to_string();
 
-    let meta = match storage.put(&key, body, Some(content_type), only_if).await {
+    let meta = match storage
+        .put(&key, body, Some(content_type), only_if, None)
+        .await
+    {
         Ok(Some(m)) => m,
         Ok(None) => return WebDavResponse::empty(StatusCode::PRECONDITION_FAILED),
         Err(_) => return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
@@ -391,7 +399,13 @@ async fn handle_mkcol(storage: &dyn Storage, path: &DavPath, body: &[u8]) -> Web
     };
 
     match storage
-        .put(&dir_key, Vec::new(), Some(DIR_CONTENT_TYPE.to_string()), None)
+        .put(
+            &dir_key,
+            Vec::new(),
+            Some(DIR_CONTENT_TYPE.to_string()),
+            None,
+            None,
+        )
         .await
     {
         Ok(_) => WebDavResponse::empty(StatusCode::CREATED),
@@ -434,7 +448,7 @@ async fn handle_propfind(
         if let Some(file_key) = path.r2_file_key() {
             if let Ok(Some(meta)) = storage.head(&file_key).await {
                 let res = meta_to_resource(path.href(false), false, &meta);
-                return multistatus_response(&[res], mode);
+                return multistatus_response(&[res], &mode);
             }
         }
     }
@@ -445,6 +459,18 @@ async fn handle_propfind(
         Err(_) => return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
     }
 
+    let coll_dead_props = if let Some(dir_key) = path.r2_dir_key() {
+        storage
+            .head(&dir_key)
+            .await
+            .ok()
+            .flatten()
+            .map(|m| m.custom_props)
+            .unwrap_or_default()
+    } else {
+        std::collections::BTreeMap::new()
+    };
+
     let mut resources = vec![DavResource {
         href: path.href(true),
         is_collection: true,
@@ -452,6 +478,7 @@ async fn handle_propfind(
         etag: None,
         last_modified: Utc::now(),
         content_type: None,
+        dead_props: coll_dead_props,
     }];
 
     if depth == "1" {
@@ -488,6 +515,7 @@ async fn handle_propfind(
                             etag: None,
                             last_modified: Utc::now(),
                             content_type: None,
+                            dead_props: std::collections::BTreeMap::new(),
                         });
                     }
                 }
@@ -510,7 +538,87 @@ async fn handle_propfind(
         }
     }
 
-    multistatus_response(&resources, mode)
+    multistatus_response(&resources, &mode)
+}
+
+async fn handle_proppatch(storage: &dyn Storage, path: &DavPath, body: &[u8]) -> WebDavResponse {
+    let ops = match parse_proppatch_body(body) {
+        Ok(o) => o,
+        Err(XmlError::TooLarge) => {
+            return WebDavResponse::text(StatusCode::PAYLOAD_TOO_LARGE, "PROPPATCH body too large")
+        }
+        Err(_) => return WebDavResponse::text(StatusCode::BAD_REQUEST, "Invalid XML"),
+    };
+
+    let (target_key, is_coll) = if !path.is_root() && !path.is_dir_hint() {
+        if let Some(file_key) = path.r2_file_key() {
+            if let Ok(Some(_)) = storage.head(&file_key).await {
+                (file_key, false)
+            } else if matches!(exists_as_collection(storage, path).await, Ok(true)) {
+                (path.r2_dir_key().unwrap_or_default(), true)
+            } else {
+                return WebDavResponse::empty(StatusCode::NOT_FOUND);
+            }
+        } else {
+            return WebDavResponse::empty(StatusCode::NOT_FOUND);
+        }
+    } else if matches!(exists_as_collection(storage, path).await, Ok(true)) {
+        let Some(dir_key) = path.r2_dir_key() else {
+            return WebDavResponse::text(
+                StatusCode::FORBIDDEN,
+                "Cannot PROPPATCH root collection",
+            );
+        };
+        (dir_key, true)
+    } else {
+        return WebDavResponse::empty(StatusCode::NOT_FOUND);
+    };
+
+    let obj = match storage.get(&target_key, None).await {
+        Ok(Some(o)) => o,
+        Ok(None) => return WebDavResponse::empty(StatusCode::NOT_FOUND),
+        Err(_) => return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
+    };
+
+    let mut props = obj.meta.custom_props;
+    let mut touched = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            PropPatchOp::Set { prop, value_xml } => {
+                props.insert((prop.ns.clone(), prop.name.clone()), value_xml);
+                touched.push(prop);
+            }
+            PropPatchOp::Remove { prop } => {
+                props.remove(&(prop.ns.clone(), prop.name.clone()));
+                touched.push(prop);
+            }
+        }
+    }
+
+    let data = obj.body.unwrap_or_default();
+    if storage
+        .put(
+            &target_key,
+            data,
+            obj.meta.content_type,
+            None,
+            Some(props),
+        )
+        .await
+        .is_err()
+    {
+        return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+    }
+
+    let xml = render_proppatch_multistatus(&path.href(is_coll), &touched);
+    WebDavResponse {
+        status: StatusCode::MULTI_STATUS,
+        headers: vec![(
+            "Content-Type".to_string(),
+            "application/xml; charset=utf-8".to_string(),
+        )],
+        body: xml.into_bytes(),
+    }
 }
 
 fn meta_to_resource(href: String, is_collection: bool, meta: &StoredObjectMeta) -> DavResource {
@@ -521,10 +629,11 @@ fn meta_to_resource(href: String, is_collection: bool, meta: &StoredObjectMeta) 
         etag: Some(meta.http_etag.clone()),
         last_modified: meta.uploaded,
         content_type: meta.content_type.clone(),
+        dead_props: meta.custom_props.clone(),
     }
 }
 
-fn multistatus_response(resources: &[DavResource], mode: PropfindMode) -> WebDavResponse {
+fn multistatus_response(resources: &[DavResource], mode: &PropfindMode) -> WebDavResponse {
     let xml = render_multistatus(resources, mode);
     WebDavResponse {
         status: StatusCode::MULTI_STATUS,
@@ -690,7 +799,13 @@ async fn handle_move_or_copy(
         };
         let data = src_obj.body.unwrap_or_default();
         if storage
-            .put(&dest_file_key, data, src_obj.meta.content_type, None)
+            .put(
+                &dest_file_key,
+                data,
+                src_obj.meta.content_type,
+                None,
+                Some(src_obj.meta.custom_props),
+            )
             .await
             .is_err()
         {
@@ -701,7 +816,13 @@ async fn handle_move_or_copy(
         }
     } else {
         if storage
-            .put(&dest_dir_key, Vec::new(), Some(DIR_CONTENT_TYPE.to_string()), None)
+            .put(
+                &dest_dir_key,
+                Vec::new(),
+                Some(DIR_CONTENT_TYPE.to_string()),
+                None,
+                None,
+            )
             .await
             .is_err()
         {
@@ -731,7 +852,13 @@ async fn handle_move_or_copy(
                 let new_key = format!("{dest_dir_key}{rel}");
                 if obj.key.ends_with('/') {
                     if storage
-                        .put(&new_key, Vec::new(), Some(DIR_CONTENT_TYPE.to_string()), None)
+                        .put(
+                            &new_key,
+                            Vec::new(),
+                            Some(DIR_CONTENT_TYPE.to_string()),
+                            None,
+                            None,
+                        )
                         .await
                         .is_err()
                     {
@@ -753,7 +880,13 @@ async fn handle_move_or_copy(
                     };
                     let data = src_obj.body.unwrap_or_default();
                     if storage
-                        .put(&new_key, data, src_obj.meta.content_type, None)
+                        .put(
+                            &new_key,
+                            data,
+                            src_obj.meta.content_type,
+                            None,
+                            Some(src_obj.meta.custom_props),
+                        )
                         .await
                         .is_err()
                     {
@@ -1011,6 +1144,66 @@ mod tests {
                     .status,
                 StatusCode::OK
             );
+        });
+    }
+
+    #[test]
+    fn proppatch_and_propfind_named_props() {
+        block_on(async {
+            let store = InMemoryStorage::default();
+            let cfg = WebDavConfig::default();
+
+            let mut put_req = req("PUT", "/prop");
+            put_req.body = b"data".to_vec();
+            assert_eq!(
+                handle_webdav_request(&store, put_req, &cfg).await.status,
+                StatusCode::CREATED
+            );
+
+            // Set, remove, nullns, high unicode
+            let mut pp = req("PROPPATCH", "/prop");
+            pp.body = br#"<?xml version="1.0" encoding="utf-8"?>
+<propertyupdate xmlns="DAV:">
+  <set><prop>
+    <foo xmlns="http://example.com/">bar</foo>
+    <nonamespace xmlns="">val</nonamespace>
+    <high xmlns="http://example.com/">&#65536;</high>
+  </prop></set>
+  <remove><prop><missing xmlns="http://example.com/"/></prop></remove>
+</propertyupdate>"#
+                .to_vec();
+            let r_pp = handle_webdav_request(&store, pp, &cfg).await;
+            assert_eq!(r_pp.status, StatusCode::MULTI_STATUS);
+
+            // MOVE preserves dead properties
+            let mut mv = req("MOVE", "/prop");
+            mv.headers.insert("destination", "/prop2".parse().unwrap());
+            assert_eq!(
+                handle_webdav_request(&store, mv, &cfg).await.status,
+                StatusCode::CREATED
+            );
+
+            // PROPFIND with found and missing properties
+            let mut pf = req("PROPFIND", "/prop2");
+            pf.headers.insert("depth", "0".parse().unwrap());
+            pf.body = br#"<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:">
+  <D:prop>
+    <foo xmlns="http://example.com/"/>
+    <nonamespace xmlns=""/>
+    <high xmlns="http://example.com/"/>
+    <missing xmlns="http://example.com/"/>
+  </D:prop>
+</D:propfind>"#
+                .to_vec();
+            let r_pf = handle_webdav_request(&store, pf, &cfg).await;
+            assert_eq!(r_pf.status, StatusCode::MULTI_STATUS);
+            let body = String::from_utf8(r_pf.body).unwrap();
+            assert!(body.contains(">bar<"));
+            assert!(body.contains(">val<"));
+            assert!(body.contains(">\u{10000}<"));
+            assert!(body.contains("HTTP/1.1 200 OK"));
+            assert!(body.contains("HTTP/1.1 404 Not Found"));
         });
     }
 }

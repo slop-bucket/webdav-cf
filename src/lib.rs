@@ -100,7 +100,7 @@ async fn fetch(
 
     let body_limit = match method.as_str() {
         "PUT" => max_file_size,
-        "PROPFIND" => MAX_PROPFIND_BODY_BYTES,
+        "PROPFIND" | "PROPPATCH" => MAX_PROPFIND_BODY_BYTES,
         _ => 0,
     };
 
