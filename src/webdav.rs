@@ -312,32 +312,41 @@ async fn handle_delete(storage: &dyn Storage, path: &DavPath) -> WebDavResponse 
         Err(_) => return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
     }
 
-    let mut keys_to_delete = Vec::new();
+    match delete_collection(storage, &dir_key).await {
+        Ok(()) => WebDavResponse::empty(StatusCode::NO_CONTENT),
+        Err(_) => WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
+    }
+}
+
+async fn list_all_objects(
+    storage: &dyn Storage,
+    prefix: &str,
+) -> Result<Vec<StoredObjectMeta>, StorageError> {
+    let mut objects = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
-        let listed = match storage.list(Some(&dir_key), None, cursor.as_deref()).await {
-            Ok(l) => l,
-            Err(_) => {
-                return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
-            }
-        };
-        for obj in listed.objects {
-            keys_to_delete.push(obj.key);
-        }
+        let listed = storage.list(Some(prefix), None, cursor.as_deref()).await?;
+        objects.extend(listed.objects);
         if listed.cursor.is_none() {
             break;
         }
         cursor = listed.cursor;
     }
+    Ok(objects)
+}
+
+async fn delete_collection(storage: &dyn Storage, dir_key: &str) -> Result<(), StorageError> {
+    let mut keys_to_delete: Vec<String> = list_all_objects(storage, dir_key)
+        .await?
+        .into_iter()
+        .map(|obj| obj.key)
+        .collect();
 
     if keys_to_delete.is_empty() {
-        keys_to_delete.push(dir_key);
+        keys_to_delete.push(dir_key.to_string());
     }
 
-    match storage.delete_multiple(keys_to_delete).await {
-        Ok(()) => WebDavResponse::empty(StatusCode::NO_CONTENT),
-        Err(_) => WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
-    }
+    storage.delete_multiple(keys_to_delete).await
 }
 
 async fn handle_mkcol(storage: &dyn Storage, path: &DavPath, body: &[u8]) -> WebDavResponse {
@@ -558,15 +567,81 @@ async fn handle_move_or_copy(
         .map(|v| !v.trim().eq_ignore_ascii_case("F"))
         .unwrap_or(true);
 
-    let Some(src_key) = src_path.r2_file_key() else {
+    let Some(src_file_key) = src_path.r2_file_key() else {
         return WebDavResponse::empty(StatusCode::NOT_FOUND);
     };
-    let Some(dest_key) = dest_path.r2_file_key() else {
+    let Some(src_dir_key) = src_path.r2_dir_key() else {
+        return WebDavResponse::empty(StatusCode::NOT_FOUND);
+    };
+    let Some(dest_file_key) = dest_path.r2_file_key() else {
+        return WebDavResponse::empty(StatusCode::BAD_REQUEST);
+    };
+    let Some(dest_dir_key) = dest_path.r2_dir_key() else {
         return WebDavResponse::empty(StatusCode::BAD_REQUEST);
     };
 
-    if src_key == dest_key {
+    let src_is_file = if !src_path.is_dir_hint() {
+        match storage.head(&src_file_key).await {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(_) => {
+                return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+            }
+        }
+    } else {
+        false
+    };
+
+    let src_is_coll = if !src_is_file {
+        match exists_as_collection(storage, src_path).await {
+            Ok(b) => b,
+            Err(_) => {
+                return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+            }
+        }
+    } else {
+        false
+    };
+
+    if !src_is_file && !src_is_coll {
+        return WebDavResponse::empty(StatusCode::NOT_FOUND);
+    }
+
+    let depth_hdr = header_str(headers, "depth").map(str::trim);
+    let copy_recursive = if is_move {
+        if src_is_coll {
+            if let Some(d) = depth_hdr {
+                if !d.eq_ignore_ascii_case("infinity") {
+                    return WebDavResponse::text(
+                        StatusCode::BAD_REQUEST,
+                        "Invalid Depth header for MOVE",
+                    );
+                }
+            }
+        }
+        true
+    } else {
+        match depth_hdr {
+            None => true,
+            Some(d) if d.eq_ignore_ascii_case("infinity") => true,
+            Some("0") => false,
+            Some(_) => {
+                return WebDavResponse::text(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid Depth header for COPY",
+                )
+            }
+        }
+    };
+
+    if src_file_key == dest_file_key {
         return WebDavResponse::text(StatusCode::FORBIDDEN, "Source and destination are identical");
+    }
+    if src_is_coll && dest_dir_key.starts_with(&src_dir_key) {
+        return WebDavResponse::text(
+            StatusCode::FORBIDDEN,
+            "Cannot copy or move collection into itself",
+        );
     }
 
     if let Some(parent) = dest_path.parent() {
@@ -581,33 +656,127 @@ async fn handle_move_or_copy(
         }
     }
 
-    let src_obj = match storage.get(&src_key, None).await {
-        Ok(Some(o)) => o,
-        Ok(None) => return WebDavResponse::empty(StatusCode::NOT_FOUND),
-        Err(_) => return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
-    };
-
-    let dest_existed = match storage.head(&dest_key).await {
+    let dest_is_file = match storage.head(&dest_file_key).await {
         Ok(Some(_)) => true,
         Ok(None) => false,
         Err(_) => return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
     };
+    let dest_is_coll = match exists_as_collection(storage, &dest_path).await {
+        Ok(b) => b,
+        Err(_) => return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error"),
+    };
+    let dest_existed = dest_is_file || dest_is_coll;
 
     if dest_existed && !overwrite {
         return WebDavResponse::empty(StatusCode::PRECONDITION_FAILED);
     }
 
-    let data = src_obj.body.unwrap_or_default();
-    if storage
-        .put(&dest_key, data, src_obj.meta.content_type, None)
-        .await
-        .is_err()
-    {
-        return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+    if dest_existed {
+        if dest_is_file && storage.delete(&dest_file_key).await.is_err() {
+            return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+        }
+        if dest_is_coll && delete_collection(storage, &dest_dir_key).await.is_err() {
+            return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+        }
     }
 
-    if is_move && storage.delete(&src_key).await.is_err() {
-        return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+    if src_is_file {
+        let src_obj = match storage.get(&src_file_key, None).await {
+            Ok(Some(o)) => o,
+            Ok(None) => return WebDavResponse::empty(StatusCode::NOT_FOUND),
+            Err(_) => {
+                return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+            }
+        };
+        let data = src_obj.body.unwrap_or_default();
+        if storage
+            .put(&dest_file_key, data, src_obj.meta.content_type, None)
+            .await
+            .is_err()
+        {
+            return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+        }
+        if is_move && storage.delete(&src_file_key).await.is_err() {
+            return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+        }
+    } else {
+        if storage
+            .put(&dest_dir_key, Vec::new(), Some(DIR_CONTENT_TYPE.to_string()), None)
+            .await
+            .is_err()
+        {
+            return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error");
+        }
+
+        if copy_recursive {
+            let objects = match list_all_objects(storage, &src_dir_key).await {
+                Ok(objs) => objs,
+                Err(_) => {
+                    return WebDavResponse::text(StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
+                }
+            };
+
+            let mut src_keys_to_delete = Vec::with_capacity(objects.len() + 1);
+            let mut saw_src_dir = false;
+
+            for obj in &objects {
+                src_keys_to_delete.push(obj.key.clone());
+                if obj.key == src_dir_key {
+                    saw_src_dir = true;
+                    continue;
+                }
+                let Some(rel) = obj.key.strip_prefix(&src_dir_key) else {
+                    continue;
+                };
+                let new_key = format!("{dest_dir_key}{rel}");
+                if obj.key.ends_with('/') {
+                    if storage
+                        .put(&new_key, Vec::new(), Some(DIR_CONTENT_TYPE.to_string()), None)
+                        .await
+                        .is_err()
+                    {
+                        return WebDavResponse::text(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Storage error",
+                        );
+                    }
+                } else {
+                    let src_obj = match storage.get(&obj.key, None).await {
+                        Ok(Some(o)) => o,
+                        Ok(None) => continue,
+                        Err(_) => {
+                            return WebDavResponse::text(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Storage error",
+                            )
+                        }
+                    };
+                    let data = src_obj.body.unwrap_or_default();
+                    if storage
+                        .put(&new_key, data, src_obj.meta.content_type, None)
+                        .await
+                        .is_err()
+                    {
+                        return WebDavResponse::text(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Storage error",
+                        );
+                    }
+                }
+            }
+
+            if is_move {
+                if !saw_src_dir {
+                    src_keys_to_delete.push(src_dir_key);
+                }
+                if storage.delete_multiple(src_keys_to_delete).await.is_err() {
+                    return WebDavResponse::text(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Storage error",
+                    );
+                }
+            }
+        }
     }
 
     if dest_existed {
@@ -731,6 +900,117 @@ mod tests {
             mkcol_body.body = b"afafafaf".to_vec();
             let r_mkcol = handle_webdav_request(&store, mkcol_body, &cfg).await;
             assert_eq!(r_mkcol.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        });
+    }
+
+    #[test]
+    fn copy_and_move_collections_and_overwrite() {
+        block_on(async {
+            let store = InMemoryStorage::default();
+            let cfg = WebDavConfig::default();
+
+            // Setup source collection with nested file and subcollection
+            assert_eq!(
+                handle_webdav_request(&store, req("MKCOL", "/src/"), &cfg)
+                    .await
+                    .status,
+                StatusCode::CREATED
+            );
+            assert_eq!(
+                handle_webdav_request(&store, req("MKCOL", "/src/sub/"), &cfg)
+                    .await
+                    .status,
+                StatusCode::CREATED
+            );
+            let mut put_a = req("PUT", "/src/a.txt");
+            put_a.body = b"hello".to_vec();
+            assert_eq!(
+                handle_webdav_request(&store, put_a, &cfg).await.status,
+                StatusCode::CREATED
+            );
+
+            // COPY collection with Depth: infinity
+            let mut cp_inf = req("COPY", "/src/");
+            cp_inf.headers.insert("destination", "/dest/".parse().unwrap());
+            assert_eq!(
+                handle_webdav_request(&store, cp_inf, &cfg).await.status,
+                StatusCode::CREATED
+            );
+            let get_a = handle_webdav_request(&store, req("GET", "/dest/a.txt"), &cfg).await;
+            assert_eq!(get_a.status, StatusCode::OK);
+            assert_eq!(get_a.body, b"hello");
+
+            // COPY collection with Depth: 0 (shallow)
+            let mut cp_zero = req("COPY", "/src/");
+            cp_zero.headers.insert("destination", "/shallow/".parse().unwrap());
+            cp_zero.headers.insert("depth", "0".parse().unwrap());
+            assert_eq!(
+                handle_webdav_request(&store, cp_zero, &cfg).await.status,
+                StatusCode::CREATED
+            );
+            assert_eq!(
+                handle_webdav_request(&store, req("GET", "/shallow/a.txt"), &cfg)
+                    .await
+                    .status,
+                StatusCode::NOT_FOUND
+            );
+
+            // COPY into itself -> 403
+            let mut cp_self = req("COPY", "/src/");
+            cp_self.headers.insert("destination", "/src/sub/".parse().unwrap());
+            assert_eq!(
+                handle_webdav_request(&store, cp_self, &cfg).await.status,
+                StatusCode::FORBIDDEN
+            );
+
+            // File COPY overwriting existing collection -> 412 with Overwrite: F, 204 with Overwrite: T
+            let mut put_file = req("PUT", "/plain");
+            put_file.body = b"data".to_vec();
+            assert_eq!(
+                handle_webdav_request(&store, put_file, &cfg).await.status,
+                StatusCode::CREATED
+            );
+            let mut cp_no_ow = req("COPY", "/plain");
+            cp_no_ow.headers.insert("destination", "/shallow/".parse().unwrap());
+            cp_no_ow.headers.insert("overwrite", "F".parse().unwrap());
+            assert_eq!(
+                handle_webdav_request(&store, cp_no_ow, &cfg).await.status,
+                StatusCode::PRECONDITION_FAILED
+            );
+            let mut cp_ow = req("COPY", "/plain");
+            cp_ow.headers.insert("destination", "/shallow/".parse().unwrap());
+            cp_ow.headers.insert("overwrite", "T".parse().unwrap());
+            assert_eq!(
+                handle_webdav_request(&store, cp_ow, &cfg).await.status,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(
+                handle_webdav_request(&store, req("GET", "/shallow"), &cfg)
+                    .await
+                    .body,
+                b"data"
+            );
+
+            // MOVE collection over existing file -> 204, source removed
+            let mut mv_over = req("MOVE", "/dest/");
+            mv_over.headers.insert("destination", "/plain".parse().unwrap());
+            mv_over.headers.insert("overwrite", "T".parse().unwrap());
+            assert_eq!(
+                handle_webdav_request(&store, mv_over, &cfg).await.status,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(
+                handle_webdav_request(&store, req("GET", "/dest/a.txt"), &cfg)
+                    .await
+                    .status,
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                handle_webdav_request(&store, req("GET", "/plain/a.txt"), &cfg)
+                    .await
+                    .status,
+                StatusCode::OK
+            );
         });
     }
 }
