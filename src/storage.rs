@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashMap};
+use async_trait::async_trait;
 
 pub type CustomProps = BTreeMap<(String, String), String>;
 
@@ -70,7 +71,7 @@ pub enum StorageError {
     Backend(String),
 }
 
-#[async_trait::async_trait(?Send)]
+#[async_trait(?Send)]
 pub trait Storage {
     async fn head(&self, key: &str) -> Result<Option<StoredObjectMeta>, StorageError>;
 
@@ -142,7 +143,7 @@ impl R2Storage {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[async_trait::async_trait(?Send)]
+#[async_trait(?Send)]
 impl Storage for R2Storage {
     async fn head(&self, key: &str) -> Result<Option<StoredObjectMeta>, StorageError> {
         let obj = self
@@ -321,7 +322,7 @@ pub mod test_support {
         true
     }
 
-    #[async_trait::async_trait(?Send)]
+    #[async_trait(?Send)]
     impl Storage for InMemoryStorage {
         async fn head(&self, key: &str) -> Result<Option<StoredObjectMeta>, StorageError> {
             Ok(self.entries.borrow().get(key).map(|e| e.meta.clone()))
