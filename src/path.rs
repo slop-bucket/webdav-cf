@@ -46,23 +46,12 @@ pub enum DestinationError {
 }
 
 impl DavPath {
-    pub fn root() -> Self {
-        Self {
-            segments: Vec::new(),
-            is_dir_hint: true,
-        }
-    }
-
     pub fn is_root(&self) -> bool {
         self.segments.is_empty()
     }
 
     pub fn is_dir_hint(&self) -> bool {
         self.is_dir_hint || self.segments.is_empty()
-    }
-
-    pub fn segments(&self) -> &[String] {
-        &self.segments
     }
 
     /// R2 object key for a file (e.g. `vaults/personal.kdbx`).

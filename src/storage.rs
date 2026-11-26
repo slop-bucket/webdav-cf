@@ -68,6 +68,7 @@ pub struct StorageConditional {
 
 #[derive(Debug)]
 pub enum StorageError {
+    #[allow(dead_code)]
     Backend(String),
 }
 
