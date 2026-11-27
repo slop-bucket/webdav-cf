@@ -160,13 +160,13 @@ mod tests {
 
     #[test]
     fn plain_basic_auth_verification() {
-        let cfg = AuthConfig::from_parts(Some("keepass"), Some("s3cr3t"), None).unwrap();
+        let cfg = AuthConfig::from_parts(Some("user"), Some("s3cr3t"), None).unwrap();
         assert!(verify_basic_auth(
-            Some(&basic_header("keepass", "s3cr3t")),
+            Some(&basic_header("user", "s3cr3t")),
             &cfg
         ));
         assert!(!verify_basic_auth(
-            Some(&basic_header("keepass", "wrong")),
+            Some(&basic_header("user", "wrong")),
             &cfg
         ));
         assert!(!verify_basic_auth(

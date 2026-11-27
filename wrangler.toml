@@ -7,7 +7,7 @@ command = "worker-build --release"
 
 [[r2_buckets]]
 binding = "WEBDAV_BUCKET"
-bucket_name = "keepass-webdav"
+bucket_name = "webdav"
 
 [vars]
 MAX_FILE_SIZE_BYTES = "52428800"

@@ -1,7 +1,7 @@
 # Skopiuj ten plik jako .dev.vars na potrzeby lokalnego uruchamiania (`wrangler dev`).
 # NIGDY nie commituj .dev.vars do repozytorium!
 
-WEBDAV_USERNAME=keepass
+WEBDAV_USERNAME=webdav
 WEBDAV_PASSWORD=zmien-mnie-na-silne-haslo
 
 # Opcjonalnie zamiast WEBDAV_PASSWORD możesz użyć hasza z solą:

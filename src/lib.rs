@@ -85,7 +85,7 @@ async fn fetch(req: HttpRequest, env: Env, _ctx: Context) -> Result<http::Respon
             headers: vec![
                 (
                     "WWW-Authenticate".into(),
-                    r#"Basic realm="KeePass WebDAV", charset="UTF-8""#.into(),
+                    r#"Basic realm="WebDAV", charset="UTF-8""#.into(),
                 ),
                 ("Content-Type".into(), "text/plain; charset=utf-8".into()),
             ],

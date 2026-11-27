@@ -1,15 +1,15 @@
-# webdav-cf — Bezpieczny serwer WebDAV dla KeePass na Cloudflare Workers + R2
+# webdav-cf — Bezpieczny serwer WebDAV na Cloudflare Workers + R2
 
-Prosty, lekki i bezpieczny serwer **WebDAV (Class 1)** napisany w języku Rust dla **Cloudflare Workers** z zapisem danych w **Cloudflare R2**, zaprojektowany specjalnie do przechowywania i synchronizacji zaszyfrowanych baz haseł **KeePass (`.kdbx`)**.
+Prosty, lekki i bezpieczny serwer **WebDAV (Class 1)** napisany w języku Rust dla **Cloudflare Workers** z zapisem danych w **Cloudflare R2**, przeznaczony do bezpiecznego przechowywania i synchronizacji plików.
 
 ---
 
 ## Funkcje i obsługa WebDAV
 
 - **Obsługiwane metody**: `OPTIONS`, `GET`, `HEAD`, `PUT`, `DELETE`, `PROPFIND` (`Depth: 0` i `1`), `MKCOL`, `MOVE`, `COPY`.
-- **Bezpieczny zapis KeePass (Safe Save)**: pełne wsparcie dla atomowej podmiany plików (`PUT *.tmp` → `MOVE` na plik docelowy).
+- **Bezpieczny zapis (Safe Save)**: pełne wsparcie dla atomowej podmiany plików (`PUT *.tmp` → `MOVE` na plik docelowy).
 - **Współbieżność i integralność**: obsługa nagłówków `ETag`, `If-Match` (`412 Precondition Failed`), `If-None-Match` (`304 Not Modified` / `412`) oraz `Overwrite: T/F`.
-- **Silna spójność (R2)**: odczyt bezpośrednio po zapisie gwarantuje, że synchronizacja między urządzeniami nie zobaczy nieaktualnej wersji bazy.
+- **Silna spójność (R2)**: odczyt bezpośrednio po zapisie gwarantuje, że synchronizacja między urządzeniami nie zobaczy nieaktualnej wersji plików.
 
 ---
 
@@ -45,7 +45,7 @@ Prosty, lekki i bezpieczny serwer **WebDAV (Class 1)** napisany w języku Rust d
 ### 1. Utwórz bucket R2
 
 ```bash
-wrangler r2 bucket create keepass-webdav
+wrangler r2 bucket create webdav-cf
 ```
 
 ### 2. Ustaw sekrety uwierzytelniania
@@ -80,14 +80,14 @@ wrangler dev
 
 ---
 
-## Konfiguracja klientów KeePass
+## Konfiguracja klientów WebDAV
 
-Użyj adresu swojego Workera (np. `https://webdav-cf.<twoja-subdomena>.workers.dev/baza.kdbx`), loginu z `WEBDAV_USERNAME` oraz hasła z `WEBDAV_PASSWORD`:
+Użyj adresu swojego Workera (np. `https://webdav-cf.<twoja-subdomena>.workers.dev/`), loginu z `WEBDAV_USERNAME` oraz hasła z `WEBDAV_PASSWORD`:
 
-- **KeePassXC**: *Database → Merge from Database / Save Database* lub synchronizacja przez zamontowany udział WebDAV / `rclone`.
-- **KeePass 2.x**: *File → Open → Open URL...* (protokół `https://...`, wpisz login i hasło).
-- **KeePassium / Strongbox (iOS/macOS)**: *Add Database → Connect to Server → WebDAV*, podaj URL `https://.../baza.kdbx` oraz dane logowania.
-- **KeePass2Android**: *Open file → WebDAV (HTTPS)*, podaj URL oraz dane logowania.
+- **rclone**: skonfiguruj remote typu `webdav` (`vendor = other`), podając URL Workera oraz dane logowania.
+- **macOS (Finder)**: *Idź → Połącz z serwerem* (`Cmd+K`) i wpisz adres `https://...`.
+- **Linux (davfs2 / Nautilus / Dolphin)**: zamontuj udział przez `mount.davfs` lub otwórz `davs://...` w menedżerze plików.
+- **Windows / Cyberduck / Transmit**: dodaj połączenie WebDAV (HTTPS), podając adres Workera oraz poświadczenia Basic Auth.
 
 ---
 
@@ -95,4 +95,4 @@ Użyj adresu swojego Workera (np. `https://webdav-cf.<twoja-subdomena>.workers.d
 
 - **WAF Rate Limiting**: skonfiguruj regułę ograniczającą liczbę żądań (np. 30 req/min na IP) w panelu Cloudflare, aby dodatkowo chronić przed atakami brute-force.
 - **mTLS / Cloudflare Access**: jeśli używasz własnej domeny, rozważ włączenie certyfikatów klienckich (mTLS) lub Cloudflare Access przed Workerem.
-- **Kopie zapasowe**: włącz wersjonowanie lub okresowe kopie bucketu R2 (`keepass-webdav`).
+- **Kopie zapasowe**: włącz wersjonowanie lub okresowe kopie bucketu R2 (`webdav-cf`).
