@@ -1,11 +1,11 @@
-# Skopiuj ten plik jako .dev.vars na potrzeby lokalnego uruchamiania (`wrangler dev`).
-# NIGDY nie commituj .dev.vars do repozytorium!
+# Copy this file to .dev.vars for local development (`wrangler dev`).
+# NEVER commit .dev.vars to version control!
 
 WEBDAV_USERNAME=webdav
-WEBDAV_PASSWORD=zmien-mnie-na-silne-haslo
+WEBDAV_PASSWORD=change-me-to-a-strong-password
 
-# Opcjonalnie zamiast WEBDAV_PASSWORD możesz użyć hasza z solą:
+# Optionally, use a salted SHA-256 hash instead of WEBDAV_PASSWORD:
 # WEBDAV_PASSWORD_HASH=sha256:<salt_hex>:<sha256_hex>
 
-# Pozwól na HTTP wyłącznie lokalnie (localhost / 127.0.0.1) podczas testów:
+# Allow plain HTTP only on localhost (localhost / 127.0.0.1) during local testing:
 ALLOW_HTTP_LOCAL=true
