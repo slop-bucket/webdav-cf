@@ -36,8 +36,7 @@ Security is enforced by default (fail-closed) at every layer:
 2. **Strict HTTPS Enforcement** 🔒
    - Plaintext HTTP requests are rejected with `403 Forbidden` (no redirect, preventing clients from resending
      credentials over HTTP).
-   - Local HTTP testing is allowed **only** for `localhost` / `127.0.0.1` when `ALLOW_HTTP_LOCAL=true` is explicitly
-     set.
+   - Plain HTTP is allowed **only** when `ALLOW_HTTP=1` is explicitly set.
 
 3. **Hardened Security Headers** 🧱 Every response includes:
    - `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`
@@ -139,7 +138,7 @@ Use your Worker URL (e.g., `https://webdav-cf.<your-subdomain>.workers.dev/`) wi
 | `WEBDAV_PASSWORD`      | Secret | _(required unless hash set)_ | Plaintext password secret                                       |
 | `WEBDAV_PASSWORD_HASH` | Secret | _(optional)_                 | Salted SHA-256 hash (`sha256:<salt_hex>:<hash_hex>`)            |
 | `MAX_FILE_SIZE_BYTES`  | Var    | `52428800` (50 MiB)          | Maximum allowed `PUT` payload size in bytes                     |
-| `ALLOW_HTTP_LOCAL`     | Var    | `false`                      | Allow plain HTTP on `localhost` / `127.0.0.1` for local testing |
+| `ALLOW_HTTP`           | Var    | `0`                          | Allow plain HTTP connections (`1` = allow, `0` = require HTTPS) |
 
 ---
 

@@ -28,7 +28,9 @@ async fn fetch(req: HttpRequest, env: Env, _ctx: Context) -> Result<http::Respon
     let method = req.method().as_str().to_string();
     let uri = req.uri().clone();
     let path = uri.path().to_string();
-    let scheme = uri.scheme_str().unwrap_or("https").to_string();
+    let allow_http = is_allow_http(&env);
+    let raw_scheme = uri.scheme_str().unwrap_or("https");
+    let scheme = resolve_scheme(raw_scheme, req.headers(), allow_http);
     let host = uri
         .authority()
         .map(|a| a.as_str().to_string())
@@ -40,8 +42,8 @@ async fn fetch(req: HttpRequest, env: Env, _ctx: Context) -> Result<http::Respon
         })
         .unwrap_or_default();
 
-    // 1. Enforce HTTPS (allow HTTP only on localhost when ALLOW_HTTP_LOCAL=true).
-    if !is_transport_allowed(&scheme, &host, &env) {
+    // 1. Enforce HTTPS (allow plain HTTP only when ALLOW_HTTP=1).
+    if !is_transport_allowed(&scheme, allow_http) {
         let resp = build_http_response(WebDavResponse {
             status: StatusCode::FORBIDDEN,
             headers: vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
@@ -177,20 +179,33 @@ async fn dispatch_with_r2(
     }
 }
 
-fn is_transport_allowed(scheme: &str, host: &str, env: &Env) -> bool {
-    if scheme.eq_ignore_ascii_case("https") {
-        return true;
+fn parse_allow_http(val: Option<&str>) -> bool {
+    val.and_then(|v| v.trim().parse::<u8>().ok()) == Some(1)
+}
+
+fn is_allow_http(env: &Env) -> bool {
+    let val = env.var("ALLOW_HTTP").ok().map(|v| v.to_string());
+    parse_allow_http(val.as_deref())
+}
+
+fn resolve_scheme(uri_scheme: &str, headers: &HeaderMap, allow_http: bool) -> String {
+    if allow_http && !uri_scheme.eq_ignore_ascii_case("https") {
+        if let Some(proto) = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+        {
+            if proto.eq_ignore_ascii_case("https") {
+                return "https".to_string();
+            }
+        }
     }
-    let allow_local = env
-        .var("ALLOW_HTTP_LOCAL")
-        .ok()
-        .map(|v| v.to_string().eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    if !allow_local {
-        return false;
-    }
-    let hostname = host.split(':').next().unwrap_or("");
-    hostname.eq_ignore_ascii_case("localhost") || hostname == "127.0.0.1"
+    uri_scheme.to_string()
+}
+
+fn is_transport_allowed(scheme: &str, allow_http: bool) -> bool {
+    allow_http || scheme.eq_ignore_ascii_case("https")
 }
 
 fn load_auth_config(env: &Env) -> Option<AuthConfig> {
@@ -293,5 +308,57 @@ fn log_audit(method: &str, path: &str, status: u16, auth: &str) {
     };
     if let Ok(json) = serde_json::to_string(&entry) {
         console_log!("{}", json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_allow_http_requires_numeric_one() {
+        assert!(parse_allow_http(Some("1")));
+        assert!(parse_allow_http(Some(" 1 ")));
+        assert!(!parse_allow_http(Some("0")));
+        assert!(!parse_allow_http(Some("2")));
+        assert!(!parse_allow_http(Some("true")));
+        assert!(!parse_allow_http(None));
+    }
+
+    #[test]
+    fn resolve_scheme_ignores_forwarded_proto_when_not_allow_http() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(resolve_scheme("http", &headers, false), "http");
+    }
+
+    #[test]
+    fn resolve_scheme_upgrades_http_when_allow_http_and_forwarded_https() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(resolve_scheme("http", &headers, true), "https");
+
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
+        assert_eq!(resolve_scheme("http", &headers, true), "https");
+
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("HTTPS"));
+        assert_eq!(resolve_scheme("http", &headers, true), "https");
+    }
+
+    #[test]
+    fn resolve_scheme_keeps_http_when_header_missing_or_http() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(resolve_scheme("http", &headers, true), "http");
+
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert_eq!(resolve_scheme("http", &headers, true), "http");
+    }
+
+    #[test]
+    fn transport_allowed_rules() {
+        assert!(is_transport_allowed("https", false));
+        assert!(is_transport_allowed("https", true));
+        assert!(!is_transport_allowed("http", false));
+        assert!(is_transport_allowed("http", true));
     }
 }
