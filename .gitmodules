@@ -1,3 +1,6 @@
 [submodule "cloudflare-agents-plugin"]
 	path = .agents/plugins/cloudflare
 	url = git@github.com:cloudflare/skills.git
+[submodule "external/litmus"]
+	path = external/litmus
+	url = git@github.com:tolsen/litmus.git
