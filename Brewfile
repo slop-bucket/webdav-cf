@@ -1,3 +1,3 @@
 brew "automake"
-brew "cloudflare-wrangler"
+brew "wrangler"
 brew "oxfmt"
